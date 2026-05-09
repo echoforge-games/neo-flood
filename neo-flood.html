@@ -1,0 +1,881 @@
+<!-- Neo Flood — EchoForge Arcade -->
+<!-- Copyright (c) 2026 Echowright LLC. All rights reserved. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a0f1a">
+  <meta name="description" content="Neo Flood — Flood the board from your corner. Daily puzzle, endless mode, and 2-player territory.">
+  <meta property="og:title" content="Neo Flood — EchoForge Arcade">
+  <meta property="og:description" content="Pick the right color each turn to flood the board. Daily puzzle, endless levels, and 2-player territory.">
+  <meta property="og:type" content="website">
+  <title>Neo Flood — EchoForge Arcade</title>
+  <script src="/lib/forge-arcade.js?v=7"></script>
+</head>
+<body>
+<script>
+(function(){
+'use strict';
+
+// ─── Constants ───────────────────────────────────────────────────────
+var PALETTE = [
+  { color: '#e25b5b', dark: '#5a2828', shape: 'circle' },
+  { color: '#5b8be2', dark: '#283c5a', shape: 'square' },
+  { color: '#5bc678', dark: '#28553a', shape: 'triangle' },
+  { color: '#e2c44a', dark: '#5a4a1c', shape: 'diamond' },
+  { color: '#b07ad8', dark: '#4a325a', shape: 'hexagon' },
+  { color: '#e89a4e', dark: '#5a3a1c', shape: 'star' }
+];
+var GOLD = '#d4a04a';
+var SILVER = '#7fd0d0';
+var BG = '#0a0f1a';
+var GRID_BG = '#12182a';
+var STORAGE_KEY = 'neoflood';
+
+var MODE_DEFS = {
+  daily:   { rows: 14, cols: 14, colors: 6, turns: 25, label: 'Daily' },
+  endless: { rows: 8,  cols: 8,  colors: 4, turns: 14, label: 'Endless' },
+  easy:    { rows: 10, cols: 10, colors: 5, turns: 25, label: 'Easy' },
+  medium:  { rows: 14, cols: 14, colors: 6, turns: 25, label: 'Medium' },
+  hard:    { rows: 16, cols: 16, colors: 6, turns: 22, label: 'Hard' },
+  twop:    { rows: 14, cols: 14, colors: 6, turns: 0,  label: '2 Player' }
+};
+
+function endlessLevelConfig(level) {
+  if (level <= 3)  return { rows: 8,  cols: 8,  colors: 4, turns: 13 + level };
+  if (level <= 7)  return { rows: 10, cols: 10, colors: 5, turns: 18 + Math.min(level - 3, 4) };
+  if (level <= 12) return { rows: 12, cols: 12, colors: 5, turns: 22 + Math.min(level - 7, 2) };
+  if (level <= 18) return { rows: 14, cols: 14, colors: 6, turns: 25 };
+  if (level <= 28) return { rows: 16, cols: 16, colors: 6, turns: 25 };
+  return            { rows: 18, cols: 18, colors: 6, turns: 26 };
+}
+
+// ─── Shape SVG strings (used in DOM picker) ──────────────────────────
+var SHAPE_SVG = {
+  circle:   '<circle cx="50" cy="50" r="36" fill="currentColor"/>',
+  square:   '<rect x="14" y="14" width="72" height="72" rx="6" fill="currentColor"/>',
+  triangle: '<polygon points="50,10 88,82 12,82" fill="currentColor"/>',
+  diamond:  '<polygon points="50,8 92,50 50,92 8,50" fill="currentColor"/>',
+  hexagon:  '<polygon points="50,8 88,30 88,70 50,92 12,70 12,30" fill="currentColor"/>',
+  star:     '<polygon points="50,5 61,38 96,38 67,58 78,92 50,72 22,92 33,58 4,38 39,38" fill="currentColor"/>'
+};
+
+// ─── Personal-best storage ───────────────────────────────────────────
+function loadBests() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY + '_bests') || '{}'); }
+  catch (e) { return {}; }
+}
+function saveBest(mode, value) {
+  var b = loadBests();
+  if (b[mode] == null || (mode === 'endless' ? value > b[mode] : value < b[mode])) {
+    b[mode] = value;
+    try { localStorage.setItem(STORAGE_KEY + '_bests', JSON.stringify(b)); } catch (e) {}
+    return true;
+  }
+  return false;
+}
+
+// ─── Mode tiles HTML for start screen ────────────────────────────────
+var INJECTED_CSS = [
+  '#btn-start{display:none!important}',
+  '.mode-grid{display:grid;grid-template-columns:repeat(2,minmax(150px,1fr));gap:10px;margin-bottom:18px;width:min(440px,92vw)}',
+  '.mode-tile{background:rgba(255,255,255,0.04);border:1px solid rgba(212,160,74,0.18);border-radius:10px;padding:14px 12px;cursor:pointer;font-family:inherit;color:#f2e9dd;transition:all 0.15s;text-align:left}',
+  '.mode-tile:hover{border-color:#d4a04a;background:rgba(212,160,74,0.08);transform:translateY(-1px)}',
+  '.mode-tile:active{transform:translateY(0)}',
+  '.mode-tile .mode-name{font-family:"Cinzel",serif;font-weight:700;font-size:0.95rem;color:#d4a04a;margin-bottom:4px}',
+  '.mode-tile .mode-sub{font-size:0.68rem;color:#8888aa;line-height:1.4}',
+  '.mode-tile .mode-best{font-size:0.62rem;color:#7fd0d0;margin-top:6px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;min-height:0.9em}',
+  '#nf-banner{position:absolute;top:44px;left:0;right:0;text-align:center;font-size:0.68rem;color:#8888aa;text-transform:uppercase;letter-spacing:0.08em;padding:4px;pointer-events:none;z-index:5;font-weight:600}',
+  '#nf-banner .accent{color:#d4a04a}',
+  '#nf-banner .silver{color:#7fd0d0}',
+  '#nf-picker{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;align-items:center;gap:10px;padding:10px 12px;z-index:6;pointer-events:auto;flex-wrap:wrap}',
+  '.nf-pick-btn{width:54px;height:54px;border-radius:12px;border:2px solid transparent;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform 0.12s,opacity 0.15s,border-color 0.15s;padding:6px}',
+  '.nf-pick-btn:hover:not(:disabled){transform:translateY(-2px) scale(1.06)}',
+  '.nf-pick-btn:disabled{opacity:0.25;cursor:not-allowed}',
+  '.nf-pick-btn.own{border-color:#d4a04a;opacity:0.45;cursor:not-allowed}',
+  '.nf-pick-btn.foe{border-color:#7fd0d0;opacity:0.45;cursor:not-allowed}',
+  '.nf-pick-btn svg{display:block;width:100%;height:100%;pointer-events:none}',
+  '@media(max-width:480px){.nf-pick-btn{width:44px;height:44px;padding:4px}}',
+  '#nf-menu-btn{margin-top:10px}',
+  '.nf-final-line{font-size:0.85rem;color:#f2e9dd;margin-bottom:14px;text-align:center}',
+  '.nf-final-line .accent{color:#d4a04a;font-weight:700}',
+  '.nf-final-line .silver{color:#7fd0d0;font-weight:700}'
+].join('\n');
+
+var MODE_TILES_HTML =
+  '<style>' + INJECTED_CSS + '</style>' +
+  '<div class="mode-grid" id="mode-grid">' +
+    '<button class="mode-tile" data-mode="daily">' +
+      '<div class="mode-name">Daily Puzzle</div>' +
+      '<div class="mode-sub">14&times;14 · 6 colors · 25 turns</div>' +
+      '<div class="mode-sub">Same puzzle for everyone today</div>' +
+    '</button>' +
+    '<button class="mode-tile" data-mode="endless">' +
+      '<div class="mode-name">Endless</div>' +
+      '<div class="mode-sub">Levels scale up as you clear</div>' +
+      '<div class="mode-best" data-best="endless"></div>' +
+    '</button>' +
+    '<button class="mode-tile" data-mode="easy">' +
+      '<div class="mode-name">Easy</div>' +
+      '<div class="mode-sub">10&times;10 · 5 colors · 25 turns</div>' +
+      '<div class="mode-best" data-best="easy"></div>' +
+    '</button>' +
+    '<button class="mode-tile" data-mode="medium">' +
+      '<div class="mode-name">Medium</div>' +
+      '<div class="mode-sub">14&times;14 · 6 colors · 25 turns</div>' +
+      '<div class="mode-best" data-best="medium"></div>' +
+    '</button>' +
+    '<button class="mode-tile" data-mode="hard">' +
+      '<div class="mode-name">Hard</div>' +
+      '<div class="mode-sub">16&times;16 · 6 colors · 22 turns</div>' +
+      '<div class="mode-best" data-best="hard"></div>' +
+    '</button>' +
+    '<button class="mode-tile" data-mode="twop">' +
+      '<div class="mode-name">2 Player</div>' +
+      '<div class="mode-sub">P1 top-left vs P2 bottom-right</div>' +
+      '<div class="mode-sub">Race for territory</div>' +
+    '</button>' +
+  '</div>';
+
+// ─── ForgeArcade init ────────────────────────────────────────────────
+var game = ForgeArcade.init({
+  gameKey: 'neoflood',
+  gameTitle: 'Neo Flood',
+  titleHtml: 'Neo <span class="accent">Flood</span>',
+  subtitle: 'Flood the board from your corner — pick the right color each turn',
+  startOptions: MODE_TILES_HTML,
+  startLabel: 'Play',
+  canLose: true,
+  useCanvas: true,
+  loseTitleHtml: 'Out of <span class="accent">Turns</span>',
+  winTitleHtml: 'Board <span class="accent">Conquered</span>',
+  stats: ['turns', 'cells'],
+  hudItems: [
+    { key: 'mode',  label: 'Mode',  value: '—' },
+    { key: 'turns', label: 'Turns', value: '—' },
+    { key: 'owned', label: 'Owned', value: '0%' },
+    { key: 'newgame', label: 'Menu', value: '☰', clickable: true }
+  ],
+  instructions: '<span class="help-section">Goal</span><p>Flood the entire board with your color before turns run out.</p><span class="help-section">How to Play</span><ul><li>Your region starts in the <strong>top-left corner</strong>.</li><li>Each turn, tap a colored shape from the picker at the bottom.</li><li>Your region instantly becomes that color and <strong>absorbs all touching cells</strong> of the same color.</li><li>Plan ahead — pick colors that extend your <em>frontier</em> the furthest, not just absorb the most.</li></ul><span class="help-section">Modes</span><ul><li><strong>Daily</strong> — same puzzle for everyone today, ranked on the leaderboard.</li><li><strong>Endless</strong> — beat levels of escalating difficulty.</li><li><strong>Easy/Medium/Hard</strong> — pick your size; personal best saved.</li><li><strong>2 Player</strong> — hot-seat battle for territory. You can\'t pick your own or your opponent\'s color.</li></ul>',
+  lbSort: 'score',
+  lbColumns: [
+    { key: 'turnsUsed', label: 'Turns', format: function(v) { return (v == null ? '—' : v); } },
+    { key: 'score', label: 'Score', format: function(v) { return v || 0; } }
+  ]
+});
+
+var ctx = game.canvas.ctx;
+var canvasEl = game.elements.canvas;
+
+// ─── Inject runtime DOM (banner + picker + menu button) ──────────────
+var bannerEl = document.createElement('div');
+bannerEl.id = 'nf-banner';
+bannerEl.style.display = 'none';
+document.body.appendChild(bannerEl);
+
+var pickerEl = document.createElement('div');
+pickerEl.id = 'nf-picker';
+pickerEl.style.display = 'none';
+document.body.appendChild(pickerEl);
+
+// Add Menu buttons to win/lose screens
+function addMenuButton(screenId, btnId) {
+  var screen = document.getElementById(screenId);
+  if (!screen) return;
+  var btn = document.createElement('button');
+  btn.id = btnId;
+  btn.className = 'btn btn-outline';
+  btn.textContent = 'Back to Menu';
+  btn.style.marginTop = '8px';
+  screen.appendChild(btn);
+  btn.addEventListener('click', backToMenu);
+}
+addMenuButton('win-screen', 'btn-win-menu');
+addMenuButton('lose-screen', 'btn-lose-menu');
+
+// ─── State ───────────────────────────────────────────────────────────
+var state = {
+  active: false,
+  mode: null,
+  config: null,
+  rows: 0, cols: 0,
+  board: null,
+  owned1: null,
+  owned2: null,
+  turnsLeft: 0,
+  turnsUsed: 0,
+  current2P: 1,
+  level: 1,
+  totalLevelsCleared: 0,
+  cellsTotal: 0,
+  cells1: 0, cells2: 0,
+  animation: null,
+  busy: false
+};
+var layout = {};
+
+// ─── Layout ──────────────────────────────────────────────────────────
+function calcLayout() {
+  var dims = game.canvas.getDims();
+  var W = dims.W, H = dims.H;
+  var hudH = 48;
+  var bannerH = (state.mode === 'twop' || state.mode === 'endless' || state.mode === 'daily') ? 26 : 22;
+  var pickerH = window.innerWidth < 480 ? 64 : 78;
+  var pad = 12;
+  var availH = H - hudH - bannerH - pickerH - pad * 2;
+  var availW = W - pad * 2;
+  var maxDim = Math.max(state.rows, state.cols) || 14;
+  var cellSize = Math.floor(Math.min(availW, availH) / maxDim);
+  if (cellSize < 8) cellSize = 8;
+  var boardSide = cellSize * maxDim;
+  layout.cellSize = cellSize;
+  layout.W = W; layout.H = H;
+  layout.boardSide = boardSide;
+  layout.boardX = Math.floor((W - boardSide) / 2);
+  layout.boardY = hudH + bannerH + pad;
+  layout.pickerY = layout.boardY + boardSide + pad;
+}
+
+// ─── Drawing ─────────────────────────────────────────────────────────
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawShape(c, cx, cy, size, shapeType) {
+  var s = size * 0.5;
+  c.beginPath();
+  if (shapeType === 'circle') {
+    c.arc(cx, cy, s * 0.92, 0, Math.PI * 2);
+  } else if (shapeType === 'square') {
+    var r = s * 0.85;
+    c.rect(cx - r, cy - r, r * 2, r * 2);
+  } else if (shapeType === 'triangle') {
+    var rT = s * 1.0;
+    c.moveTo(cx, cy - rT);
+    c.lineTo(cx + rT * 0.866, cy + rT * 0.5);
+    c.lineTo(cx - rT * 0.866, cy + rT * 0.5);
+    c.closePath();
+  } else if (shapeType === 'diamond') {
+    var rD = s * 0.95;
+    c.moveTo(cx, cy - rD);
+    c.lineTo(cx + rD, cy);
+    c.lineTo(cx, cy + rD);
+    c.lineTo(cx - rD, cy);
+    c.closePath();
+  } else if (shapeType === 'hexagon') {
+    var rH = s * 0.95;
+    for (var i = 0; i < 6; i++) {
+      var a = -Math.PI / 2 + i * Math.PI / 3;
+      var x = cx + rH * Math.cos(a);
+      var y = cy + rH * Math.sin(a);
+      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.closePath();
+  } else if (shapeType === 'star') {
+    var rOut = s * 1.0, rIn = s * 0.45;
+    for (var j = 0; j < 10; j++) {
+      var ang = -Math.PI / 2 + j * Math.PI / 5;
+      var rr = (j % 2 === 0) ? rOut : rIn;
+      var px = cx + rr * Math.cos(ang);
+      var py = cy + rr * Math.sin(ang);
+      if (j === 0) c.moveTo(px, py); else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+  c.fill();
+}
+
+function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+
+function render() {
+  var dims = game.canvas.getDims();
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, dims.W, dims.H);
+  if (!state.active || !state.board) return;
+
+  var cs = layout.cellSize;
+  var bx = layout.boardX, by = layout.boardY;
+
+  // Board panel
+  ctx.fillStyle = GRID_BG;
+  roundRect(ctx, bx - 5, by - 5, cs * state.cols + 10, cs * state.rows + 10, 8);
+  ctx.fill();
+
+  // Animation
+  var now = performance.now();
+  var animMap = null;
+  if (state.animation) {
+    animMap = {};
+    var anim = state.animation;
+    var elapsed = now - anim.startTime;
+    var stagger = 32;
+    var dur = 180;
+    for (var i = 0; i < anim.cells.length; i++) {
+      var ce = anim.cells[i];
+      var startMs = ce.wave * stagger;
+      var t = (elapsed - startMs) / dur;
+      if (t < 0) t = 0;
+      if (t > 1) t = 1;
+      animMap[ce.r + ',' + ce.c] = { t: t, player: ce.player };
+    }
+    if (elapsed > anim.totalDuration + 40) {
+      state.animation = null;
+      state.busy = false;
+      onAnimComplete();
+    }
+  }
+
+  for (var r = 0; r < state.rows; r++) {
+    for (var c = 0; c < state.cols; c++) {
+      var ci = state.board[r][c];
+      var p = PALETTE[ci];
+      var x = bx + c * cs, y = by + r * cs;
+      var ownedBy = state.owned1[r][c] ? 1 : (state.owned2 && state.owned2[r][c] ? 2 : 0);
+      var anim = animMap && animMap[r + ',' + c];
+
+      // Cell background tile
+      var pad = Math.max(1, cs * 0.04);
+      var tileX = x + pad, tileY = y + pad, tileW = cs - pad * 2, tileH = cs - pad * 2;
+      var radius = Math.max(2, cs * 0.12);
+
+      ctx.fillStyle = p.dark;
+      roundRect(ctx, tileX, tileY, tileW, tileH, radius);
+      ctx.fill();
+
+      // Shape
+      var shapeScale = 1;
+      if (anim) {
+        // grow + flash
+        shapeScale = 0.55 + 0.45 * easeOutCubic(anim.t);
+      }
+      ctx.fillStyle = p.color;
+      drawShape(ctx, x + cs / 2, y + cs / 2, (cs - pad * 4) * shapeScale, p.shape);
+
+      // Owned border
+      if (ownedBy > 0) {
+        var bColor = ownedBy === 1 ? GOLD : SILVER;
+        ctx.strokeStyle = bColor;
+        ctx.lineWidth = Math.max(1.5, cs * 0.07);
+        roundRect(ctx, tileX + 0.5, tileY + 0.5, tileW - 1, tileH - 1, radius);
+        ctx.stroke();
+      }
+
+      // Animation flash overlay
+      if (anim && anim.t < 0.55) {
+        ctx.globalAlpha = (1 - anim.t / 0.55) * 0.55;
+        ctx.fillStyle = anim.player === 2 ? SILVER : GOLD;
+        roundRect(ctx, tileX, tileY, tileW, tileH, radius);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+}
+
+// ─── Board generation ────────────────────────────────────────────────
+function generateBoard(rows, cols, numColors, rng) {
+  var b = [];
+  for (var r = 0; r < rows; r++) {
+    b[r] = [];
+    for (var c = 0; c < cols; c++) {
+      b[r][c] = Math.floor(rng() * numColors);
+    }
+  }
+  return b;
+}
+
+// In 2P: ensure starting corners are not the same color (otherwise immediate merge).
+function ensureDistinctCorners(board, rows, cols) {
+  if (board[0][0] === board[rows - 1][cols - 1]) {
+    // bump bottom-right by 1 mod numColors
+    var maxC = 0;
+    for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) if (board[r][c] > maxC) maxC = board[r][c];
+    board[rows - 1][cols - 1] = (board[rows - 1][cols - 1] + 1) % (maxC + 1);
+  }
+}
+
+function freshOwnedGrid(rows, cols) {
+  var g = [];
+  for (var r = 0; r < rows; r++) {
+    g[r] = [];
+    for (var c = 0; c < cols; c++) g[r][c] = false;
+  }
+  return g;
+}
+
+// Mark connected same-color region from (sr,sc) into ownedGrid.
+function seedOwned(board, ownedGrid, sr, sc, rows, cols) {
+  var color = board[sr][sc];
+  var stack = [[sr, sc]];
+  ownedGrid[sr][sc] = true;
+  var dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+  while (stack.length) {
+    var p = stack.pop();
+    for (var i = 0; i < 4; i++) {
+      var nr = p[0] + dirs[i][0], nc = p[1] + dirs[i][1];
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+      if (ownedGrid[nr][nc]) continue;
+      if (board[nr][nc] !== color) continue;
+      ownedGrid[nr][nc] = true;
+      stack.push([nr, nc]);
+    }
+  }
+}
+
+// Count owned cells.
+function countOwned(g, rows, cols) {
+  var n = 0;
+  for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) if (g[r][c]) n++;
+  return n;
+}
+
+// Get current color for a player (read from any owned cell).
+function currentColor(ownedGrid, board, rows, cols) {
+  for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) if (ownedGrid[r][c]) return board[r][c];
+  return -1;
+}
+
+// ─── Pick handler / BFS expansion ────────────────────────────────────
+// Returns { newCells: [{r,c,wave,player}], totalWaves } or null if no-op.
+function expandRegion(ownedGrid, otherOwnedGrid, board, newColor, rows, cols, player) {
+  // Step 1: change all owned cells' color to newColor
+  for (var r = 0; r < rows; r++) {
+    for (var c = 0; c < cols; c++) {
+      if (ownedGrid[r][c]) board[r][c] = newColor;
+    }
+  }
+  // Step 2: BFS expand from owned-region frontier
+  var dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+  // wave-numbered queue
+  var queue = [];
+  for (var r2 = 0; r2 < rows; r2++) {
+    for (var c2 = 0; c2 < cols; c2++) {
+      if (ownedGrid[r2][c2]) queue.push([r2, c2, 0]);
+    }
+  }
+  var newCells = [];
+  var maxWave = 0;
+  var head = 0;
+  while (head < queue.length) {
+    var p = queue[head++];
+    for (var i = 0; i < 4; i++) {
+      var nr = p[0] + dirs[i][0], nc = p[1] + dirs[i][1];
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+      if (ownedGrid[nr][nc]) continue;
+      if (otherOwnedGrid && otherOwnedGrid[nr][nc]) continue;  // never absorb opponent
+      if (board[nr][nc] !== newColor) continue;
+      ownedGrid[nr][nc] = true;
+      var w = p[2] + 1;
+      if (w > maxWave) maxWave = w;
+      newCells.push({ r: nr, c: nc, wave: w, player: player });
+      queue.push([nr, nc, w]);
+    }
+  }
+  return { newCells: newCells, totalWaves: maxWave };
+}
+
+function startAnimation(result) {
+  if (!result || result.newCells.length === 0) return false;
+  var stagger = 32, dur = 180;
+  state.animation = {
+    startTime: performance.now(),
+    cells: result.newCells,
+    totalDuration: result.totalWaves * stagger + dur
+  };
+  state.busy = true;
+  return true;
+}
+
+// Called when an animation finishes; checks win/lose and updates picker.
+function onAnimComplete() {
+  updateOwnedCounts();
+  updateHud();
+  updateBanner();
+  updatePicker();
+  checkEndCondition();
+}
+
+function updateOwnedCounts() {
+  state.cells1 = countOwned(state.owned1, state.rows, state.cols);
+  if (state.owned2) state.cells2 = countOwned(state.owned2, state.rows, state.cols);
+}
+
+function pickColor(colorIdx) {
+  if (!state.active || state.busy) return;
+  var rows = state.rows, cols = state.cols;
+
+  if (state.mode === 'twop') {
+    var p = state.current2P;
+    var myGrid = p === 1 ? state.owned1 : state.owned2;
+    var foeGrid = p === 1 ? state.owned2 : state.owned1;
+    var myColor = currentColor(myGrid, state.board, rows, cols);
+    var foeColor = currentColor(foeGrid, state.board, rows, cols);
+    if (colorIdx === myColor) return;
+    if (colorIdx === foeColor) return;
+    var result = expandRegion(myGrid, foeGrid, state.board, colorIdx, rows, cols, p);
+    state.current2P = p === 1 ? 2 : 1;
+    if (!startAnimation(result)) onAnimComplete();
+  } else {
+    var myColor1 = currentColor(state.owned1, state.board, rows, cols);
+    if (colorIdx === myColor1) return;
+    var result1 = expandRegion(state.owned1, null, state.board, colorIdx, rows, cols, 1);
+    state.turnsLeft--;
+    state.turnsUsed++;
+    if (!startAnimation(result1)) onAnimComplete();
+  }
+  updateHud();
+  updateBanner();
+  updatePicker();
+}
+
+// ─── End conditions ──────────────────────────────────────────────────
+function checkEndCondition() {
+  if (state.busy) return;
+  var total = state.rows * state.cols;
+  if (state.mode === 'twop') {
+    if (state.cells1 + state.cells2 >= total) {
+      endGame2P();
+    }
+  } else {
+    if (state.cells1 >= total) {
+      endGameWin();
+    } else if (state.turnsLeft <= 0) {
+      if (state.mode === 'endless') endEndlessRun();
+      else endGameLose();
+    }
+  }
+}
+
+function endGameWin() {
+  state.active = false;
+  pickerEl.style.display = 'none';
+  bannerEl.style.display = 'none';
+
+  if (state.mode === 'endless') {
+    // Auto-advance: no win screen, just next level
+    state.totalLevelsCleared = state.level;
+    saveBest('endless', state.totalLevelsCleared);
+    state.level++;
+    setTimeout(function() { startLevel(); }, 350);
+    return;
+  }
+
+  var newPB = false;
+  if (state.mode !== 'daily') {
+    newPB = saveBest(state.mode, state.turnsUsed);
+  }
+
+  // For daily: submit score (higher = better)
+  if (state.mode === 'daily') {
+    var maxT = state.config.turns;
+    var bonus = (maxT - state.turnsUsed) * 100 + 1000;
+    game.auth.submitScore({ score: bonus, turnsUsed: state.turnsUsed });
+  }
+
+  setStat('final-turns', state.turnsUsed + ' / ' + state.config.turns);
+  setStat('final-cells', state.cells1);
+  var ss = document.getElementById('score-status');
+  if (ss) {
+    var msg = '';
+    if (state.mode === 'daily') {
+      msg = '<div class="score-badge">Daily · ' + new Date().toDateString() + '</div>';
+    } else if (newPB) {
+      msg = '<div class="score-badge">★ New Personal Best!</div>';
+    } else {
+      var bests = loadBests();
+      if (bests[state.mode] != null) {
+        msg = '<div class="score-badge">Best: ' + bests[state.mode] + ' turns</div>';
+      }
+    }
+    ss.innerHTML = msg;
+  }
+  game.screens.showWin();
+}
+
+function endGameLose() {
+  state.active = false;
+  pickerEl.style.display = 'none';
+  bannerEl.style.display = 'none';
+  setStat('lose-final-turns', state.turnsUsed + ' / ' + state.config.turns);
+  setStat('lose-final-cells', state.cells1);
+  var lss = document.getElementById('lose-score-status');
+  if (lss) {
+    var pct = Math.round(state.cells1 / (state.rows * state.cols) * 100);
+    lss.innerHTML = '<div class="score-badge">Flooded ' + pct + '% of the board</div>';
+  }
+  game.screens.showLose();
+}
+
+function endGame2P() {
+  state.active = false;
+  pickerEl.style.display = 'none';
+  bannerEl.style.display = 'none';
+  var winner = state.cells1 > state.cells2 ? 1 : (state.cells2 > state.cells1 ? 2 : 0);
+  setStat('final-turns', '—');
+  setStat('final-cells', '—');
+  var ss = document.getElementById('score-status');
+  if (ss) {
+    var pieces = [];
+    pieces.push('<div class="nf-final-line"><span class="accent">P1</span>: ' + state.cells1 + ' cells · <span class="silver">P2</span>: ' + state.cells2 + ' cells</div>');
+    if (winner === 1) pieces.push('<div class="score-badge">★ Player 1 Wins</div>');
+    else if (winner === 2) pieces.push('<div class="score-badge" style="color:#7fd0d0;border-color:#7fd0d0">★ Player 2 Wins</div>');
+    else pieces.push('<div class="score-badge">— Tie —</div>');
+    ss.innerHTML = pieces.join('');
+  }
+  game.screens.showWin();
+}
+
+function endEndlessRun() {
+  state.active = false;
+  pickerEl.style.display = 'none';
+  bannerEl.style.display = 'none';
+  state.totalLevelsCleared = state.level - 1;
+  saveBest('endless', state.totalLevelsCleared);
+  setStat('lose-final-turns', state.turnsUsed + ' / ' + state.config.turns);
+  setStat('lose-final-cells', 'L' + state.level);
+  var lss = document.getElementById('lose-score-status');
+  if (lss) {
+    lss.innerHTML = '<div class="score-badge">Cleared ' + state.totalLevelsCleared + ' level' + (state.totalLevelsCleared === 1 ? '' : 's') + '</div>';
+  }
+  game.screens.showLose();
+}
+
+function setStat(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+// ─── HUD / banner / picker updates ───────────────────────────────────
+function updateHud() {
+  var hudMode = state.config ? state.config.label : '—';
+  if (state.mode === 'endless') hudMode = 'L' + state.level;
+  game.hud.update('mode', hudMode);
+
+  if (state.mode === 'twop') {
+    game.hud.update('turns', state.cells1 + '/' + state.cells2);
+    setHudLabel('turns', 'P1/P2');
+  } else {
+    game.hud.update('turns', state.turnsLeft);
+    setHudLabel('turns', 'Turns');
+  }
+
+  var totalCells = state.rows * state.cols;
+  var ownedTotal = state.cells1 + (state.owned2 ? state.cells2 : 0);
+  var pct = totalCells ? Math.round(ownedTotal / totalCells * 100) : 0;
+  game.hud.update('owned', pct + '%');
+  setHudLabel('owned', state.mode === 'twop' ? 'Filled' : 'Owned');
+}
+
+function setHudLabel(key, label) {
+  var el = document.getElementById('hud-' + key + '-val');
+  if (!el || !el.parentElement) return;
+  var lab = el.parentElement.querySelector('.hud-label');
+  if (lab) lab.textContent = label;
+}
+
+function updateBanner() {
+  if (!state.active) { bannerEl.style.display = 'none'; return; }
+  var html = '';
+  if (state.mode === 'twop') {
+    html = state.current2P === 1
+      ? '<span class="accent">Player 1</span>\'s turn'
+      : '<span class="silver">Player 2</span>\'s turn';
+  } else if (state.mode === 'daily') {
+    var d = new Date();
+    html = 'Daily · ' + d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  } else if (state.mode === 'endless') {
+    html = 'Endless · <span class="accent">Level ' + state.level + '</span>';
+  } else {
+    html = state.config.label + ' · ' + state.rows + '×' + state.cols + ' · ' + state.config.colors + ' colors';
+  }
+  bannerEl.innerHTML = html;
+  bannerEl.style.display = 'block';
+}
+
+function updatePicker() {
+  if (!state.active) { pickerEl.style.display = 'none'; return; }
+  var rows = state.rows, cols = state.cols;
+  var numColors = state.config.colors;
+  var disabledMap = {};
+  if (state.mode === 'twop') {
+    var p = state.current2P;
+    var myGrid = p === 1 ? state.owned1 : state.owned2;
+    var foeGrid = p === 1 ? state.owned2 : state.owned1;
+    var mc = currentColor(myGrid, state.board, rows, cols);
+    var fc = currentColor(foeGrid, state.board, rows, cols);
+    disabledMap[mc] = 'own';
+    disabledMap[fc] = 'foe';
+  } else {
+    var ownC = currentColor(state.owned1, state.board, rows, cols);
+    disabledMap[ownC] = 'own';
+  }
+
+  var html = '';
+  for (var i = 0; i < numColors; i++) {
+    var pe = PALETTE[i];
+    var disabled = disabledMap[i];
+    var cls = 'nf-pick-btn' + (disabled ? ' ' + disabled : '');
+    html += '<button class="' + cls + '" data-color="' + i + '"' +
+            (disabled ? ' disabled aria-disabled="true"' : '') +
+            ' style="color:' + pe.color + ';background:' + pe.dark + '"' +
+            ' aria-label="' + pe.shape + '">' +
+            '<svg viewBox="0 0 100 100">' + SHAPE_SVG[pe.shape] + '</svg>' +
+            '</button>';
+  }
+  pickerEl.innerHTML = html;
+  pickerEl.style.display = 'flex';
+
+  // Wire clicks
+  var btns = pickerEl.querySelectorAll('.nf-pick-btn');
+  for (var j = 0; j < btns.length; j++) {
+    (function(btn) {
+      btn.addEventListener('click', function() {
+        if (state.busy) return;
+        var idx = parseInt(btn.getAttribute('data-color'));
+        pickColor(idx);
+      });
+    })(btns[j]);
+  }
+}
+
+// ─── Game flow ───────────────────────────────────────────────────────
+function startMode(mode) {
+  state.mode = mode;
+  if (mode === 'endless') {
+    state.level = 1;
+    state.totalLevelsCleared = 0;
+  }
+  startLevel();
+}
+
+function startLevel() {
+  var cfg;
+  if (state.mode === 'endless') {
+    cfg = endlessLevelConfig(state.level);
+    cfg.label = 'L' + state.level;
+  } else {
+    cfg = MODE_DEFS[state.mode];
+  }
+  state.config = cfg;
+  state.rows = cfg.rows;
+  state.cols = cfg.cols;
+  state.turnsLeft = cfg.turns;
+  state.turnsUsed = 0;
+  state.cells1 = 0;
+  state.cells2 = 0;
+  state.busy = false;
+  state.animation = null;
+  state.current2P = 1;
+
+  // RNG
+  var rng;
+  if (state.mode === 'daily') {
+    var seed = ForgeArcade.dateToSeed(new Date());
+    rng = ForgeArcade.seededRandom(seed);
+  } else {
+    rng = ForgeArcade.cryptoRand;
+  }
+
+  state.board = generateBoard(state.rows, state.cols, cfg.colors, rng);
+
+  if (state.mode === 'twop') {
+    ensureDistinctCorners(state.board, state.rows, state.cols);
+    state.owned1 = freshOwnedGrid(state.rows, state.cols);
+    state.owned2 = freshOwnedGrid(state.rows, state.cols);
+    seedOwned(state.board, state.owned1, 0, 0, state.rows, state.cols);
+    seedOwned(state.board, state.owned2, state.rows - 1, state.cols - 1, state.rows, state.cols);
+  } else {
+    state.owned1 = freshOwnedGrid(state.rows, state.cols);
+    state.owned2 = null;
+    seedOwned(state.board, state.owned1, 0, 0, state.rows, state.cols);
+  }
+
+  updateOwnedCounts();
+  state.active = true;
+  game.screens.showGame();
+  calcLayout();
+  updateHud();
+  updateBanner();
+  updatePicker();
+}
+
+function backToMenu() {
+  state.active = false;
+  state.busy = false;
+  state.mode = null;
+  state.board = null;
+  state.owned1 = state.owned2 = null;
+  state.animation = null;
+  pickerEl.style.display = 'none';
+  bannerEl.style.display = 'none';
+  refreshModeBests();
+  game.screens.showStart();
+}
+
+function refreshModeBests() {
+  var bests = loadBests();
+  var els = document.querySelectorAll('.mode-best');
+  for (var i = 0; i < els.length; i++) {
+    var key = els[i].getAttribute('data-best');
+    if (bests[key] != null) {
+      var label = key === 'endless' ? 'Best level: ' + bests[key] : 'Best: ' + bests[key] + ' turns';
+      els[i].textContent = label;
+    } else {
+      els[i].textContent = '';
+    }
+  }
+}
+
+// ─── Wire mode tiles ─────────────────────────────────────────────────
+function wireModeTiles() {
+  var tiles = document.querySelectorAll('#mode-grid .mode-tile');
+  for (var i = 0; i < tiles.length; i++) {
+    (function(tile) {
+      tile.addEventListener('click', function() {
+        var mode = tile.getAttribute('data-mode');
+        if (MODE_DEFS[mode]) startMode(mode);
+      });
+    })(tiles[i]);
+  }
+}
+wireModeTiles();
+refreshModeBests();
+
+// ─── ForgeArcade events ──────────────────────────────────────────────
+game.on('start', function() {
+  // The default start button is hidden; tile clicks call startMode directly.
+});
+game.on('restart', function() {
+  // Win/Lose "Play Again" → restart current mode.
+  if (state.mode === 'endless') {
+    state.level = 1;
+    state.totalLevelsCleared = 0;
+  }
+  startLevel();
+});
+game.on('hud:newgame', function() {
+  backToMenu();
+});
+
+// Resize
+game.canvas.onResize(function() { calcLayout(); });
+
+// Render loop
+function loop() {
+  if (state.active || state.animation) render();
+  requestAnimationFrame(loop);
+}
+calcLayout();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
